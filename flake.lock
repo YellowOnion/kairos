@@ -1,0 +1,43 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1771207753,
+        "narHash": "sha256-b9uG8yN50DRQ6A7JdZBfzq718ryYrlmGgqkRm9OOwCE=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "d1c15b7d5806069da59e819999d70e1cec0760bf",
+        "type": "github"
+      },
+      "original": {
+        "id": "nixpkgs",
+        "rev": "d1c15b7d5806069da59e819999d70e1cec0760bf",
+        "type": "indirect"
+      }
+    },
+    "root": {
+      "inputs": {
+        "nixpkgs": "nixpkgs",
+        "typed-systems": "typed-systems"
+      }
+    },
+    "typed-systems": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1701901890,
+        "narHash": "sha256-lCwEwvpGFICqSmGYDXyVOYsmVwm2wQ49LPRW1lweHsw=",
+        "owner": "YellowOnion",
+        "repo": "nix-typed-systems",
+        "rev": "fd51341655c082211c1292670ed9043cd580d716",
+        "type": "github"
+      },
+      "original": {
+        "owner": "YellowOnion",
+        "repo": "nix-typed-systems",
+        "type": "github"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

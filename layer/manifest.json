@@ -1,0 +1,21 @@
+{
+  "file_format_version" : "1.0.0",
+  "layer" : {
+    "name": "VK_LAYER_KAIROS_Dynamic",
+    "type": "GLOBAL",
+    "library_path": "/home/daniel/dev/kairos/dist-newstyle/build/x86_64-linux/ghc-9.10.3/kairos-0.1.0.0/f/kairos/build/kairos/libkairos.so",
+    "api_version": "1.4.0",
+    "implementation_version": "1",
+    "description": "Dynamic Framerate control",
+    "functions": {
+      "vkGetInstanceProcAddr": "Kairos_GetInstanceProcAddr",
+      "vkGetDeviceProcAddr": "Kairos_GetDeviceProcAddr"
+      },
+    "enable_environment": {
+      "ENABLE_KAIROS_LAYER": "1"
+    },
+    "disable_environment": {
+      "DISABLE_KAIROS_LAYER": "1"
+    }
+  }
+}

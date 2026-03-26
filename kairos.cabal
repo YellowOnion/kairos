@@ -1,0 +1,77 @@
+cabal-version:      3.0
+name:               kairos
+version:            0.1.0.0
+-- synopsis:
+-- description:
+license:            OSL-3.0
+license-file:       LICENSE
+author:             Daniel Hill
+maintainer:         daniel@gluo.nz
+-- copyright:
+category:           Graphics
+build-type:         Simple
+extra-doc-files:    CHANGELOG.md
+-- extra-source-files:
+
+
+common warnings
+    build-depends:    base ^>=4.20.2.0
+                    , vulkan
+                    , unordered-containers
+                    , optics
+    ghc-options: -Wall -g -O -debug
+    default-language: GHC2024
+    default-extensions: AllowAmbiguousTypes
+                        , CPP
+                        ,DataKinds
+                        ,DefaultSignatures
+                        ,DeriveAnyClass
+                        ,DeriveGeneric
+                        ,DerivingStrategies
+                        ,DuplicateRecordFields
+                        ,FlexibleContexts
+                        ,FlexibleInstances
+                        ,GADTs
+                        ,GeneralizedNewtypeDeriving
+                        ,InstanceSigs
+                        ,LambdaCase
+                        ,MagicHash
+                        ,NamedFieldPuns
+                        ,NoMonomorphismRestriction
+                        ,OverloadedStrings
+                        ,PartialTypeSignatures
+                        ,PatternSynonyms
+                        ,PolyKinds
+                        ,QuantifiedConstraints
+                        ,RankNTypes
+                        ,RecordWildCards
+                        ,RoleAnnotations
+                        ,ScopedTypeVariables
+                        ,StandaloneDeriving
+                        ,Strict
+                        ,TypeApplications
+                        ,TypeFamilyDependencies
+                        ,TypeOperators
+                        ,TypeSynonymInstances
+                        ,UndecidableInstances
+                        ,ViewPatterns
+
+foreign-library kairos
+    import:           warnings
+    type:             native-shared
+    -- TODO: Add windows
+--    options: standalone
+    other-modules: Kairos
+    hs-source-dirs: src
+    c-sources: csrc/kairos.c
+    pkgconfig-depends: vulkan
+
+library
+    import:           warnings
+    exposed-modules:  Kairos
+    -- other-modules:
+    -- other-extensions:
+    build-depends:    base ^>=4.20.2.0
+                    , vulkan
+    hs-source-dirs:   src
+    default-language: GHC2024
