@@ -1,0 +1,6 @@
+/target
+.cache/
+compile_commands.json
+dist-newstyle/
+kairos.log
+Kairos.log

@@ -28,6 +28,7 @@ import GHC.Generics
 import GHC.Clock
 import Text.Printf
 import Optics
+import System.IO
 
 class Dispatchable a where
   getDispatchPtr :: a -> IO Word64
@@ -59,19 +60,50 @@ instanceTables = unsafePerformIO $ newIORef (Map.empty)
 deviceTables :: IORef DeviceTables
 deviceTables = unsafePerformIO $ newIORef (Map.empty)
 
+data LogLevel = LogTrace
+              | LogDebug
+              | LogMsg
+              | LogError
+              deriving (Eq, Ord, Show)
 
 data TimeStats = TimeStats
-  { tCpu  :: Int64 -- Time spent outside
-  , tGpu  :: Int64 -- Time spent in PresentKHR
-  , tIdle :: Int64 -- Time spent sleeping
-  , tSlew :: Int64 -- the excess sleep time, i.e. clock lag
-  , _t3   :: Int64 -- exit time (for calculating tCpu)
+  { tCpu  :: {-# UNPACK #-} !Int64 -- Time spent outside
+  , tGpu  :: {-# UNPACK #-} !Int64 -- Time spent in PresentKHR
+  , tIdle :: {-# UNPACK #-} !Int64 -- Time spent sleeping
+  , tSlew :: {-# UNPACK #-} !Int64 -- the excess sleep time, i.e. clock lag
+  , _t3   :: {-# UNPACK #-} !Int64 -- exit time (for calculating tCpu)
   } deriving (Eq, Show, Generic)
 
 
 {-# NOINLINE timeStats #-}
 timeStats :: IORef TimeStats
 timeStats = unsafePerformIO $ newIORef (TimeStats 0 0 0 0 0)
+
+
+logLevel :: LogLevel
+logLevel = LogMsg
+
+{-# NOINLINE logHandle #-}
+logHandle :: MVar Handle
+logHandle = unsafePerformIO $ newEmptyMVar
+
+logMsg :: LogLevel -> String -> IO ()
+logMsg level msg = when (level >= logLevel ) $ withMVar logHandle $ \h -> do
+  hPutStr h msg
+  hFlush h
+
+logAround :: LogLevel -> String -> IO a -> IO a
+logAround level msg action = do
+  r <- action
+  r `seq` logMsg level msg
+  return r
+
+foreign export ccall "Kairos_setupLogging" setupLogging
+  :: IO ()
+setupLogging :: IO ()
+setupLogging = do
+  openFile "Kairos.log" WriteMode >>= putMVar logHandle
+
 
 type FN_vkGetInstanceProcAddr
   = Ptr Vk.Instance_T
@@ -90,18 +122,24 @@ foreign export ccall "Kairos_GetInstanceProcAddr" c_getInstanceProcAddr
 
 c_getInstanceProcAddr :: FN_vkGetInstanceProcAddr
 c_getInstanceProcAddr inst name' = do
+  logMsg LogTrace "getInstanceProcAddr start\n"
   name <- peekCString name'
+  logMsg LogDebug $ "name: " ++ name ++ "\n"
 
-  case name of
+  logAround LogTrace "getInstanceProcAddr end\n" $ case name of
     "vkCreateInstance"  -> return $ castFunPtr pCreateInstance
     "vkDestroyInstance" -> return $ castFunPtr pDestroyInstance
     "vkCreateDevice"    -> return $ castFunPtr pCreateDevice
     "vkDestroyDevice"   -> return $ castFunPtr pDestroyDevice
     "vkQueuePresentKHR" -> return $ castFunPtr pQueuePresent
-    "vkEnumerateInstanceLayerProperties" -> return $ castFunPtr pEnumerateInstanceLayerProperties
-    "vkEnumerateInstanceExtensionProperties" -> return $ castFunPtr pEnumerateInstanceExtensionProperties
-    "vkEnumerateDeviceLayerProperties"   -> return $ castFunPtr pEnumerateDeviceLayerProperties
-    "vkEnumerateDeviceExtensionProperties" -> return $ castFunPtr pEnumerateDeviceExtensionProperties
+    "vkEnumerateInstanceLayerProperties" ->
+      return $ castFunPtr pEnumerateInstanceLayerProperties
+    "vkEnumerateInstanceExtensionProperties" ->
+      return $ castFunPtr pEnumerateInstanceExtensionProperties
+    "vkEnumerateDeviceLayerProperties"   ->
+      return $ castFunPtr pEnumerateDeviceLayerProperties
+    "vkEnumerateDeviceExtensionProperties" ->
+      return $ castFunPtr pEnumerateDeviceExtensionProperties
     _ -> do
       key  <- getDispatchPtr inst
       table <- readIORef instanceTables
@@ -134,6 +172,7 @@ foreign export ccall "Kairos_hsCreateInstance" createInstance
 
 createInstance :: Ptr Vk.Instance_T -> PFN_vkGetInstanceProcAddr -> IO Vk.Result
 createInstance pInst fp = do
+  logMsg LogTrace "createInstance start\n"
   let vkGetInstanceProcAddr' = mkVkGetInstanceProcAddr fp
   key  <- getDispatchPtr pInst
   vkGetInstanceProcAddr <- vkGetInstanceProcAddr' pInst (Ptr "vkGetInstanceProcAddr"#)
@@ -145,6 +184,7 @@ createInstance pInst fp = do
         , ("vkEnumerateDeviceExtensionProperties", vkEnumerateDeviceExtensionProperties)
         ]
   atomicModifyIORef' instanceTables $ \m -> (Map.insert key table m, ())
+  logMsg LogTrace "createInstance end\n"
   return Vk.SUCCESS
 
 foreign import ccall "&Kairos_DestroyInstance" pDestroyInstance
@@ -174,9 +214,11 @@ foreign export ccall "Kairos_GetDeviceProcAddr" getDeviceProcAddr
 
 getDeviceProcAddr :: FN_vkGetDeviceProcAddr
 getDeviceProcAddr device name' = do
+  logMsg LogTrace "getDeviceProcAddr start\n"
   name <- peekCString name'
+  logMsg LogDebug $ "name: " ++ name ++ "\n"
 
-  case name of
+  logAround LogTrace "getDeviceProcAddr end\n" $ case name of
     "vkCreateDevice"  -> return $ castFunPtr pCreateDevice
     "vkDestroyDevice" -> return $ castFunPtr pDestroyDevice
     "vkQueuePresentKHR" -> return $ castFunPtr pQueuePresent
@@ -189,7 +231,7 @@ getDeviceProcAddr device name' = do
       case Map.lookup key table of
         Just m -> case Map.lookup "vkGetDeviceProcAddr" m of
           Just pgdpa -> let gdpa = mkVkGetDeviceProcAddr (castFunPtr pgdpa)
-                        in gdpa device name'
+                        in  gdpa device name'
           Nothing -> error $ "can't find DeviceProcAddr " ++ show m ++ "\n" ++ show itable
         Nothing -> error $ "getDeviceProcAddr failed: " ++ show table ++ "\n" ++ show itable
 
@@ -206,6 +248,7 @@ createDevice  :: Ptr Vk.Device_T
   -> PFN_vkGetDeviceProcAddr
   -> IO Vk.Result
 createDevice device fp = do
+  logMsg LogTrace "createDevice start\n"
   let vkGetDeviceProcAddr' = mkVkGetDeviceProcAddr fp
   key  <- getDispatchPtr device
   vkGetDeviceProcAddr <- vkGetDeviceProcAddr' device (Ptr "vkGetDeviceProcAddr"#)
@@ -217,6 +260,7 @@ createDevice device fp = do
   atomicModifyIORef' deviceTables $ \m -> (Map.insert key table m, ())
   t3 <- fromIntegral <$> getMonotonicTimeNSec
   atomicWriteIORef timeStats $ TimeStats 0 0 0 0 t3
+  logMsg LogTrace "createDevice end\n"
   return Vk.SUCCESS
 
 foreign import ccall "&Kairos_DestroyDevice" pDestroyDevice
@@ -231,7 +275,7 @@ destroyDevice
   :: Ptr Vk.Device_T
   -> Ptr Vk.AllocationCallbacks
   -> IO ()
-destroyDevice device acbs = do
+destroyDevice _device _acbs = do
   return ()
 
 type FN_vkQueuePresentKHR
@@ -250,6 +294,7 @@ foreign export ccall "Kairos_QueuePresentKHR" queuePresent
 queuePresent :: FN_vkQueuePresentKHR
 queuePresent queue pPresentInfo = do
   -- TODO: view patterns?
+  logMsg LogTrace "queuePresent start\n"
   (cpu', gpu', idle', slew', t3') <- (,,,,)
                                   <$> view #tCpu
                                      <*> view #tGpu
@@ -265,7 +310,7 @@ queuePresent queue pPresentInfo = do
   r <- case Map.lookup key tables of
     Nothing -> return Vk.ERROR_UNKNOWN
     Just table -> case Map.lookup "vkQueuePresentKHR" table of
-      Nothing -> putStrLn ("Can't find vkQueuePresentKHR " ++ show table) >> return Vk.ERROR_UNKNOWN
+      Nothing -> logMsg LogError ("Can't find vkQueuePresentKHR " ++ show table) >> return Vk.ERROR_UNKNOWN
       Just fp -> let childQP = mkVkQueuePresentKHR (castFunPtr fp)
                  in childQP queue pPresentInfo
 
@@ -280,22 +325,23 @@ queuePresent queue pPresentInfo = do
     -- by submitting the frame as late as possible
     -- OLD: dyn  = (100 * max (gpu - cpu) (tIdleD - cpu)) `div` 105
     dyn  = 95 * (idle' + gpu - cpu) `div` 100
-    delay = dyn `max` min' `min` max'
+    delay = dyn `max` min' `min` max' - slew'
 
-  when (delay > 0) $ threadDelay . fromIntegral $ delay `div` 1000
+  r `seq` t2 `seq` when (delay > 0) $ threadDelay . fromIntegral $ delay `div` 1000
 
   t3 :: Int64 <- fromIntegral <$> getMonotonicTimeNSec
 
   let
     idle = t3 - t2
     slew = if delay > 0 then (idle - delay + slew') `div` 2 else slew'
-  putStr $ printTime "idle" idle
+  logMsg LogMsg $ printTime "idle" idle
         ++ printTime "delay" delay
         ++ printTime "cpu" cpu
         ++ printTime "gpu" gpu
         ++ printTimeLn "slew" slew
 
   atomicWriteIORef timeStats $ TimeStats cpu gpu idle slew t3
+  logMsg LogTrace "queuePresent end\n"
   return r
 
 
@@ -306,18 +352,23 @@ type FN_vkEnumerateDeviceExtensionProperties = Ptr Vk.PhysicalDevice_T
   -> IO Vk.Result
 
 foreign import ccall "dynamic"
-  mkVkEnumerateDeviceExtensionProperties :: FunPtr FN_vkEnumerateDeviceExtensionProperties -> FN_vkEnumerateDeviceExtensionProperties
+  mkVkEnumerateDeviceExtensionProperties
+  :: FunPtr FN_vkEnumerateDeviceExtensionProperties
+  -> FN_vkEnumerateDeviceExtensionProperties
 
-foreign export ccall "Kairos_hsEnumerateDeviceExtensionProperties" enumerateDeviceExtensionProperties
+foreign export ccall "Kairos_hsEnumerateDeviceExtensionProperties"
+  enumerateDeviceExtensionProperties
+  :: FN_vkEnumerateDeviceExtensionProperties
+
+enumerateDeviceExtensionProperties
   :: FN_vkEnumerateDeviceExtensionProperties
 enumerateDeviceExtensionProperties pd name pc pp = do
-  putStrLn "ENUMERATE!"
   key <- getDispatchPtr pd
   tables <- readIORef instanceTables
   case Map.lookup key tables of
     Nothing -> return Vk.ERROR_UNKNOWN
     Just table -> case Map.lookup "vkEnumerateDeviceExtensionProperties" table of
-      Nothing -> putStrLn ("Can't find vkEnumerateDeviceExtensionProperties " ++ show table) >> return Vk.ERROR_UNKNOWN
+      Nothing -> logMsg LogError ("Can't find vkEnumerateDeviceExtensionProperties " ++ show table) >> return Vk.ERROR_UNKNOWN
       Just fp -> let childQP = mkVkEnumerateDeviceExtensionProperties (castFunPtr fp)
                  in childQP pd name pc pp
 

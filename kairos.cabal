@@ -63,7 +63,7 @@ foreign-library kairos
 --    options: standalone
     other-modules: Kairos
     hs-source-dirs: src
-    c-sources: csrc/kairos.c
+    c-sources: hcsrc/kairos.c
     pkgconfig-depends: vulkan
 
 library

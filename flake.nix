@@ -41,6 +41,8 @@
           packages = p: [ self.packages.${system}.default ];
           buildInputs = builtins.attrValues {
             inherit (pkgs)
+              cargo
+              rustc
               cabal-install
               cabal2nix
               pkg-config
@@ -50,6 +52,10 @@
               bear
               clang-tools
               gdb
+              meson
+              ninja
+              gcc
+              glib
             ;
             inherit (haskellPkgs) ghc
               haskell-language-server
