@@ -102,7 +102,7 @@ foreign export ccall "Kairos_setupLogging" setupLogging
   :: IO ()
 setupLogging :: IO ()
 setupLogging = do
-  openFile "Kairos.log" WriteMode >>= putMVar logHandle
+  openFile "kairos.log" WriteMode >>= putMVar logHandle
 
 
 type FN_vkGetInstanceProcAddr

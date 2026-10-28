@@ -2,7 +2,7 @@
   description = "kairos";
 
   inputs = {
-    nixpkgs.url = "nixpkgs/d1c15b7d5806069da59e819999d70e1cec0760bf";
+    nixpkgs.url = "nixpkgs/34ca302a9572963c02e385c056be37c85ff51b77";
     typed-systems = {
       url = "github:YellowOnion/nix-typed-systems";
       flake = false;

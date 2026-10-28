@@ -1,4 +1,6 @@
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
 #include <vulkan/vulkan.h>
@@ -6,11 +8,13 @@
 #include <assert.h>
 #include <glib.h>
 #include <time.h>
+#include <math.h>
 
 #include "kairos.h"
 
-const char* _LAYER_PREFIX = "VK_LAYER_KAIROS";
-const char* _LAYER_NAME = "VK_LAYER_KAIROS_Dynamic";
+#define __NAME() "KAIROS"
+const char* __LAYER_PREFIX = "VK_LAYER_" __NAME();
+const char* __LAYER_NAME = "VK_LAYER_" __NAME() "_Dynamic";
 
 enum LOG_LEVEL {
     LOG_TRACE,
@@ -21,7 +25,7 @@ enum LOG_LEVEL {
 
 FILE *__log_file_fd = NULL;
 
-const int log_level = LOG_TRACE;
+const int log_level = LOG_DEBUG;
 
 #define LOG_MSG(level, ...) ({                            \
             if (level >= log_level) {                     \
@@ -39,6 +43,8 @@ typedef struct {
 } time_stats_t;
 
 time_stats_t __time_stats = {0, 0, 0, 0, 0};
+
+int64_t __min = 0;
 
 int64_t gettime() {
     struct timespec ts;
@@ -81,7 +87,6 @@ typedef struct instance_override_t {
 #undef X
 } instance_override_t;
 
-GRWLock instance_lock;
 GHashTable *instance_overrides = NULL;
 
 typedef struct device_override_t {
@@ -91,20 +96,46 @@ typedef struct device_override_t {
 #undef X
 } device_override_t;
 
-GRWLock device_lock;
 GHashTable *device_overrides   = NULL;
+
+GRWLock global_lock;
+
+
+#define WITH_WRITE_LOCK(lock, innerblock)                       \
+    ({                                                          \
+        g_rw_lock_writer_lock(&lock);                           \
+        innerblock;                                             \
+        g_rw_lock_writer_unlock(&lock);                         \
+    })                                                          \
+
+#define READ_WITH_LOCK(lock, table, elem, ret_t, ret)   \
+    g_rw_lock_reader_lock(&lock);                       \
+    ret_t *ret = g_hash_table_lookup(table, elem);      \
+    g_rw_lock_reader_unlock(&lock);                     \
 
 __attribute__((constructor))
 static void __Kairos_construct() {
     __log_file_fd = fopen("kairos.log", "w+");
-    g_rw_lock_init(&instance_lock);
+    const char *val = getenv(__NAME() "_FPS");
+
+    if (val && strcmp(val, "")) {
+        int64_t dem = 0;
+        int64_t num = 0;
+        sscanf(val, "%ld/%ld", &dem, &num);
+        num = num ?: 1;
+        LOG_MSG(LOG_MSG, "FPS = %ld/%ld\n", dem, num);
+        __min = powl(1000, 3) * num / dem;
+        LOG_MSG(LOG_DEBUG, "__min = %ld\n", __min);
+    }
+          
+    g_rw_lock_init(&global_lock);
     instance_overrides = g_hash_table_new(&g_direct_hash, &g_direct_equal);
-    g_rw_lock_init(&device_lock);
     device_overrides   = g_hash_table_new(&g_direct_hash, &g_direct_equal);
 }
 
 __attribute__((destructor))
 static void __Kairos_destruct() {
+    fflush(__log_file_fd);
     fclose(__log_file_fd);
     g_hash_table_destroy(instance_overrides);
     g_hash_table_destroy(device_overrides);
@@ -148,11 +179,13 @@ extern VkResult VKAPI_CALL Kairos_CreateInstance(
     INSTANCE_OVERRIDES()
 #undef X
 
-    g_rw_lock_writer_lock(&instance_lock);
-    g_hash_table_insert(instance_overrides, GET_KEY(*pInstance),
-                        instance_override);
-    g_rw_lock_writer_unlock(&instance_lock);
+    LOG_MSG(LOG_TRACE, "CreateInstance key: %p\n", GET_KEY(*pInstance));
 
+    WITH_WRITE_LOCK(global_lock, {
+			g_hash_table_insert(instance_overrides,
+								GET_KEY(*pInstance),
+								instance_override);
+      });
     __time_stats.t_t3 = gettime();
   return VK_SUCCESS;
 }
@@ -160,33 +193,39 @@ extern VkResult VKAPI_CALL Kairos_CreateInstance(
 extern void VKAPI_CALL Kairos_DestroyInstance(
     VkInstance pInstance,
     VkAllocationCallbacks *pAllocator) {
-    LOG_MSG(LOG_TRACE, "DestroyInstance\n");
-    instance_override_t *instance_override = NULL;
-
-    g_rw_lock_writer_lock(&instance_lock);
-    g_hash_table_lookup(instance_overrides, instance_override);
-    g_free(instance_override);
-    g_hash_table_remove(instance_overrides, GET_KEY(pInstance));
-    g_rw_lock_writer_unlock(&instance_lock);
+    LOG_MSG(LOG_TRACE, "DestroyInstance %p\n", GET_KEY(pInstance));
+    WITH_WRITE_LOCK(global_lock, {
+            instance_override_t *instance_override =
+                g_hash_table_lookup(instance_overrides, GET_KEY(pInstance));
+            if (instance_override == NULL) {
+                LOG_MSG(LOG_TRACE, "no instance overrides, why are we cleaning up?\n");
+            } else {
+                instance_override->DestroyInstance(pInstance, pAllocator);
+                g_free(instance_override);
+                g_hash_table_remove(instance_overrides, GET_KEY(pInstance));
+            } 
+    });
 }
 
 extern PFN_vkVoidFunction Kairos_GetInstanceProcAddr(
     VkInstance pInstance,
     const char* name) {
-
     LOG_MSG(LOG_TRACE, "GIPA: %s\n", name);
 
 #define X(cmdname)                                                      \
-    if (!strcmp("vk" #cmdname, name)) return (PFN_vkVoidFunction)&Kairos_##cmdname;\
+    if (!strcmp("vk" #cmdname, name)) return (PFN_vkVoidFunction)&Kairos_##cmdname; \
 
     NON_OVERRIDES()
     INSTANCE_OVERRIDES()
     DEVICE_OVERRIDES()
 #undef X
 
-    g_rw_lock_reader_lock(&instance_lock);
-    instance_override_t *ret = g_hash_table_lookup(instance_overrides, GET_KEY(pInstance));
-    g_rw_lock_reader_unlock(&instance_lock);
+    if (instance_overrides == NULL) {
+        LOG_MSG(LOG_TRACE, "GIPA: No overrides yet!\n");
+        return NULL;
+    }
+
+    READ_WITH_LOCK(global_lock, instance_overrides, GET_KEY(pInstance), instance_override_t, ret);
 
     assert(ret != 0);
     return ret->GetInstanceProcAddr(pInstance, name);
@@ -238,10 +277,11 @@ extern VkResult VKAPI_CALL Kairos_CreateDevice(
     DEVICE_OVERRIDES()
 #undef X
 
-    g_rw_lock_writer_lock(&device_lock);
-    g_hash_table_insert(device_overrides, GET_KEY(*pDevice),
-                        device_override);
-    g_rw_lock_writer_unlock(&device_lock);
+    LOG_MSG(LOG_TRACE, "CreateDevice key: %p\n", GET_KEY(*pDevice));
+    WITH_WRITE_LOCK(global_lock, {
+			g_hash_table_insert(device_overrides, GET_KEY(*pDevice),
+								device_override);
+    });
 
     return VK_SUCCESS;
 }
@@ -249,13 +289,20 @@ extern VkResult VKAPI_CALL Kairos_CreateDevice(
 extern void VKAPI_CALL Kairos_DestroyDevice(
     VkDevice pDevice,
     const VkAllocationCallbacks* pAllocator) {
-    LOG_MSG(LOG_TRACE, "DestroyDevice\n");
-    device_override_t *device_override = NULL;
-    g_rw_lock_writer_lock(&device_lock);
-    g_hash_table_lookup(device_overrides, device_override);
-    g_free(device_override);
-    g_hash_table_remove(device_overrides, GET_KEY(pDevice));
-    g_rw_lock_writer_unlock(&device_lock);
+    LOG_MSG(LOG_TRACE, "DestroyDevice %p\n", GET_KEY(pDevice));
+
+    WITH_WRITE_LOCK(global_lock, {
+        device_override_t *device_override =
+			g_hash_table_lookup(device_overrides, GET_KEY(pDevice));
+      
+		if (device_override == NULL) {
+			LOG_MSG(LOG_TRACE, "no device override, why are we cleaning up?\n");
+		} else {
+			device_override->DestroyDevice(pDevice, pAllocator);
+			g_free(device_override);
+			g_hash_table_remove(device_overrides, GET_KEY(pDevice));
+		}
+    });
 }
 
 
@@ -272,9 +319,7 @@ extern PFN_vkVoidFunction Kairos_GetDeviceProcAddr(
 
     if (pDevice == NULL) return NULL;
 
-    g_rw_lock_reader_lock(&device_lock);
-    device_override_t *ret = g_hash_table_lookup(device_overrides, GET_KEY(pDevice));
-    g_rw_lock_reader_unlock(&device_lock);
+    READ_WITH_LOCK(global_lock, device_overrides, GET_KEY(pDevice), device_override_t, ret);
 
     assert(ret != 0);
     return ret->GetDeviceProcAddr(pDevice, name);
@@ -287,7 +332,7 @@ extern VkResult VKAPI_CALL Kairos_EnumerateInstanceLayerProperties(
     if(pPropertyCount) *pPropertyCount = 1;
 
     if(pProperties) {
-        strcpy(pProperties->layerName, _LAYER_NAME);
+        strcpy(pProperties->layerName, __LAYER_NAME);
         strcpy(pProperties->description, "a dynamic framerate control");
         pProperties->implementationVersion = 1;
         pProperties->specVersion = VK_API_VERSION_1_0;
@@ -301,7 +346,7 @@ extern VkResult VKAPI_CALL Kairos_EnumerateInstanceExtensionProperties(
     uint32_t *pPropertyCount,
     VkExtensionProperties *pProperties) {
     LOG_MSG(LOG_TRACE, "EnumerateInstanceExtensionProperties: %s\n", pLayerName);
-    if(pLayerName == NULL || strcmp(pLayerName, _LAYER_NAME))
+    if(pLayerName == NULL || strcmp(pLayerName, __LAYER_NAME))
         return VK_ERROR_LAYER_NOT_PRESENT;
 
     // don't expose any extensions
@@ -318,15 +363,11 @@ extern VkResult VKAPI_CALL Kairos_EnumerateDeviceExtensionProperties(
     VkExtensionProperties *pProperties) {
     LOG_MSG(LOG_TRACE, "EnumerateInstanceExtensionProperties: %s\n", pLayerName);
     // pass through any queries that aren't to us
-    if(pLayerName == NULL || strcmp(pLayerName, _LAYER_NAME)) {
+    if(pLayerName == NULL || strcmp(pLayerName, __LAYER_NAME)) {
         if(physicalDevice == VK_NULL_HANDLE)
             return VK_SUCCESS;
 
-
-        g_rw_lock_reader_lock(&device_lock);
-        instance_override_t *ret = g_hash_table_lookup(instance_overrides, GET_KEY(physicalDevice));
-        g_rw_lock_reader_unlock(&device_lock);
-
+        READ_WITH_LOCK(global_lock, instance_overrides, GET_KEY(physicalDevice), instance_override_t, ret);
         assert(ret != 0);
 
         return ret->EnumerateDeviceExtensionProperties(
@@ -354,10 +395,8 @@ extern VkResult VKAPI_CALL Kairos_QueuePresentKHR(
     VkQueue queue,
     VkPresentInfoKHR *pPresentInfo) {
 
-    g_rw_lock_reader_lock(&device_lock);
-    device_override_t *ret = g_hash_table_lookup(device_overrides, GET_KEY(queue));
-    g_rw_lock_reader_unlock(&device_lock);
-
+    READ_WITH_LOCK(global_lock, device_overrides, GET_KEY(queue), device_override_t, ret);
+    
     assert(ret != 0);
     PFN_vkQueuePresentKHR fpQueuePresentKHR = ret->QueuePresentKHR;
 
@@ -369,10 +408,9 @@ extern VkResult VKAPI_CALL Kairos_QueuePresentKHR(
 
     int64_t cpu = (t1 - old_time_stats.t_t3 + old_time_stats.t_cpu) / 2;
     int64_t gpu = (t2 - t1 + old_time_stats.t_gpu) / 2;
-    int64_t max = 20 * 1000 * 1000;
-    int64_t min = 0;
-    int64_t dyn = 95 * (old_time_stats.t_idle + gpu - cpu) / 100;
-    int64_t delay = MIN(max, MAX(dyn, min));
+    int64_t max = pow((int64_t)1000, 3) / 48;
+    int64_t dyn = 99 * (old_time_stats.t_idle + gpu - cpu) / 100;
+    int64_t delay = MIN(max, MAX(dyn, __min)) - old_time_stats.t_slew;
 
     print_time("delay", delay, false);
     print_time("cpu",   cpu,   false);
@@ -380,18 +418,17 @@ extern VkResult VKAPI_CALL Kairos_QueuePresentKHR(
     print_time("idle",  old_time_stats.t_idle,  false);
     print_time("slew",  old_time_stats.t_slew,  true);
 
-    assert (ABS(delay) < (uint64_t)10 * 1000 * 1000 * 1000);
+    assert (ABS(delay) < (uint64_t)10 * pow(1000, 3));
 
     if (delay > 0) {
-        const div_t d = div(delay, 1000 * 1000 * 1000);
+      const div_t d = div(delay, pow(1000, 3));
         struct timespec ts = {d.quot, d.rem};
-        //struct timespec rem = {0,0};
         clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, NULL);
     }
 
     int64_t t3 = gettime();
     int64_t idle = t3 - t2;
-    int64_t slew = ((delay > 0 ? idle - delay : 0 ) + old_time_stats.t_slew) / 2 ;
+    int64_t slew = delay > 0 ? idle - delay : 0;
 
     __time_stats.t_cpu  = cpu;
     __time_stats.t_gpu  = gpu;
